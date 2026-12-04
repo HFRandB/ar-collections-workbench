@@ -344,18 +344,50 @@ function runLookup() {
   var ws=workbook.Sheets[sheetName];
   var rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true});
 
-  var headerIdx=-1, headers=[];
-  for (var ri=0;ri<Math.min(rows.length,10);ri++) {
-    var hrow=rows[ri].map(function(h){return String(h||'').trim();});
-    if (hrow.indexOf('Sold-to Number')!==-1||hrow.indexOf('Company Code')!==-1) { headerIdx=ri; headers=hrow; break; }
+  // Header anchor keywords — any of these in a row means it's the header row
+  function isHeaderRow(hrow) {
+    var r=hrow.map(function(h){return String(h||'').toLowerCase().trim();});
+    return r.indexOf('sold-to number')!==-1||r.indexOf('company code')!==-1||
+           r.indexOf('sold-to')!==-1||r.indexOf('sold to')!==-1||
+           r.indexOf('cocd')!==-1||r.indexOf('co.')!==-1||
+           r.indexOf('soldtonumber')!==-1||r.indexOf('sold-to party')!==-1||
+           r.indexOf('kunnr')!==-1;
   }
-  if (headerIdx===-1) { showError('Header row not found in sheet "'+sheetName+'"'); return; }
+  var headerIdx=-1, headers=[];
+  for (var ri=0;ri<Math.min(rows.length,30);ri++) {
+    var hrow=rows[ri].map(function(h){return String(h||'').trim();});
+    if (isHeaderRow(hrow)) { headerIdx=ri; headers=hrow; break; }
+  }
+  // If still not found, scan all remaining sheets automatically
+  if (headerIdx===-1) {
+    for (var si=0;si<workbook.SheetNames.length&&headerIdx===-1;si++) {
+      var sn=workbook.SheetNames[si]; if (sn===sheetName) continue;
+      var ws2=workbook.Sheets[sn];
+      var rows2=XLSX.utils.sheet_to_json(ws2,{header:1,defval:null,raw:true});
+      for (var ri2=0;ri2<Math.min(rows2.length,30);ri2++) {
+        var hrow2=rows2[ri2].map(function(h){return String(h||'').trim();});
+        if (isHeaderRow(hrow2)) { headerIdx=ri2; headers=hrow2; sheetName=sn; ws=ws2; rows=rows2; break; }
+      }
+    }
+  }
+  if (headerIdx===-1) {
+    // Diagnostic: show first row of each sheet to help debug
+    var diag=workbook.SheetNames.map(function(sn){
+      var r0=XLSX.utils.sheet_to_json(workbook.Sheets[sn],{header:1,defval:'',raw:false})[0]||[];
+      return '"'+sn+'": ['+r0.slice(0,6).map(function(v){return String(v).substring(0,20);}).join(' | ')+']';
+    }).join('\n');
+    showError('Header row not found.\n\nSheets & first row preview:\n'+diag+'\n\nExpected columns: "Company Code", "Sold-to Number", "Sold-to", or "CoCd".');
+    return;
+  }
 
-  var iCC=findCol(headers,['Company Code']), iSTN=findCol(headers,['Sold-to Number']);
-  var iSTNM=findCol(headers,['Sold-To Party Name']), iBTN=findCol(headers,['Bill-to Number']);
-  var iDOC=findCol(headers,['Document Number']), iLOB=findCol(headers,['Line of Business']);
-  var iAMT=findCol(headers,['Document Amount','Local Currency Amt']);
-  var iCURR=findCol(headers,['Doc currency','Doc Currency','Local Currency']);
+  var iCC=findCol(headers,['Company Code','CoCd','Co.','Comp. Code','CompanyCode']);
+  var iSTN=findCol(headers,['Sold-to Number','Sold-to','Sold To','Sold-To Party','SoldTo','Sold-to party','Kunnr','BP','Business Partner']);
+  var iSTNM=findCol(headers,['Sold-To Party Name','Sold-to Name','Sold-to Name 1','Name 1','Name1','Customer Name']);
+  var iBTN=findCol(headers,['Bill-to Number','Bill-to','Bill-To Party','BillTo']);
+  var iDOC=findCol(headers,['Document Number','Doc. No.','Document No','DocNo','FI Doc No']);
+  var iLOB=findCol(headers,['Line of Business','LOB','Line Of Business']);
+  var iAMT=findCol(headers,['Document Amount','Local Currency Amt','LC Amt','Amount in LC','LC Amount','Amount']);
+  var iCURR=findCol(headers,['Doc currency','Doc Currency','Local Currency','Curr.','Currency']);
   var iTXT=findCol(headers,['Text']), iNDD=findCol(headers,['Net Due Date']);
   var iPERMA=findCol(headers,['PermaBlock']), iPBLK=findCol(headers,['Payment Block']);
   var iCBLK=findCol(headers,['Clearing Lock']), iDLK=findCol(headers,['Dunn Lock Reason','DunnLockReason']);
