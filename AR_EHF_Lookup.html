@@ -69,6 +69,17 @@ body{font-family:"72","72full",Arial,sans-serif;background:#F5F6F7;color:#1C2B33
 .checklist-box{background:#FFFBE6;border:1px solid #E8C840;border-radius:8px;padding:12px 16px;margin-bottom:12px}
 .checklist-box b{font-size:12px;color:#7A5800;display:block;margin-bottom:8px}
 .checklist-box label{display:flex;align-items:flex-start;gap:8px;font-size:12px;color:#5A4000;margin-bottom:6px;cursor:pointer}
+/* ── Row selection & manual row ─────────────────────────── */
+.tbl th.chk-col,.tbl td.chk-col{width:28px;padding:4px 6px;text-align:center}
+.tbl tr.manual-row td{background:#F0FFF4;border-bottom:1px solid #C0E8C0}
+.tbl tr.manual-row td input.inp{border:1px solid #B0D8B0;border-radius:4px;padding:3px 6px;font-size:11px;width:100%;box-sizing:border-box;background:#fff}
+.tbl tr.manual-row td input.inp:focus{border-color:#0070F2;outline:none}
+.tbl tr.manual-row td input.inp-num{text-align:right;width:80px}
+.btn-addrow{background:#fff;color:#188918;border:1.5px dashed #60B860;border-radius:7px;padding:6px 16px;font-size:12px;font-weight:600;cursor:pointer;margin-top:8px;display:inline-flex;align-items:center;gap:5px}
+.btn-addrow:hover{background:#F0FFF4;border-color:#188918}
+.btn-del-row{background:none;border:none;cursor:pointer;color:#CC4040;font-size:14px;padding:0 4px;line-height:1}
+.sel-count{font-size:11px;color:#6A6D70;margin-left:8px}
+.tbl tr.deselected td{opacity:.4}
 </style>
 </head>
 <body>
@@ -229,12 +240,126 @@ function findCol(headers, candidates) {
   return -1;
 }
 
+// ── Row selection ─────────────────────────────────────────────────────────────
+function onRowCheck(cb) {
+  var gi=parseInt(cb.getAttribute('data-gi')), ri=parseInt(cb.getAttribute('data-ri'));
+  var tr=document.getElementById('row-'+gi+'-'+ri);
+  if (tr) tr.classList.toggle('deselected',!cb.checked);
+  if (lastResults&&lastResults[gi]&&lastResults[gi].rows[ri]) lastResults[gi].rows[ri].selected=cb.checked;
+  recalcKpis(gi);
+}
+function onCheckAll(gi,masterCb) {
+  var cbs=document.querySelectorAll('.row-chk[data-gi="'+gi+'"]');
+  cbs.forEach(function(cb){
+    cb.checked=masterCb.checked;
+    var ri=parseInt(cb.getAttribute('data-ri'));
+    var tr=document.getElementById('row-'+gi+'-'+ri);
+    if (tr) tr.classList.toggle('deselected',!masterCb.checked);
+    if (lastResults&&lastResults[gi]&&lastResults[gi].rows[ri]) lastResults[gi].rows[ri].selected=masterCb.checked;
+  });
+  recalcKpis(gi);
+}
+function recalcKpis(gi) {
+  if (!lastResults||!lastResults[gi]) return;
+  var grp=lastResults[gi];
+  var allRws=grp.rows;
+  var selRws=allRws.filter(function(r){return r.selected!==false;});
+  var total=allRws.length, selCount=selRws.length;
+  var tAR=selRws.reduce(function(s,r){return s+(r.arAmt||0);},0);
+  var tMec=selRws.reduce(function(s,r){return s+(r.mecImpact||0);},0);
+  var tQec=selRws.reduce(function(s,r){return s+(r.qecImpact||0);},0);
+  var curr=allRws.length?allRws[0].curr:'';
+  var mCnt=selRws.filter(function(r){return r.mecImpact>0;}).length;
+  var qCnt=selRws.filter(function(r){return r.qecImpact>0;}).length;
+  if (document.getElementById('kpi-mec-'+gi)) document.getElementById('kpi-mec-'+gi).textContent=fmtNum(tMec);
+  if (document.getElementById('kpi-qec-'+gi)) document.getElementById('kpi-qec-'+gi).textContent=fmtNum(tQec);
+  if (document.getElementById('kpi-mec-sub-'+gi)) document.getElementById('kpi-mec-sub-'+gi).textContent=curr+' \u00b7 '+mCnt+' doc(s)';
+  if (document.getElementById('kpi-qec-sub-'+gi)) document.getElementById('kpi-qec-sub-'+gi).textContent=curr+' \u00b7 '+qCnt+' doc(s)';
+  if (document.getElementById('total-ar-'+gi)) document.getElementById('total-ar-'+gi).textContent=fmtNum(tAR);
+  if (document.getElementById('total-mec-'+gi)) document.getElementById('total-mec-'+gi).textContent=fmtNum(tMec);
+  if (document.getElementById('total-qec-'+gi)) document.getElementById('total-qec-'+gi).textContent=fmtNum(tQec);
+  if (document.getElementById('total-label-'+gi)) document.getElementById('total-label-'+gi).textContent='TOTAL ('+selCount+(selCount<total?'/'+total:'')+' selected)';
+  if (document.getElementById('sel-count-'+gi)) document.getElementById('sel-count-'+gi).textContent=selCount<total?selCount+' of '+total+' rows selected':'';
+  // Update master checkbox state
+  var masterCb=document.getElementById('chk-all-'+gi);
+  if (masterCb) masterCb.indeterminate=(selCount>0&&selCount<total); masterCb&&(masterCb.checked=selCount===total);
+}
+
+// ── Add / remove manual rows ───────────────────────────────────────────────────
+function addManualRow(gi) {
+  if (!lastResults||!lastResults[gi]) return;
+  var grp=lastResults[gi];
+  var ri=grp.rows.length;
+  var curr=grp.rows.length?grp.rows[0].curr:'';
+  var st=grp.st, custNm=grp.rows.length?grp.rows[0].custNm:'';
+  var newRow={lob:'',cc:'',lobRaw:'',customer:st,custNm:custNm,docNum:'',curr:curr,
+    arAmt:0,mecOd:0,qecOd:0,mecImpact:0,qecImpact:0,dispute:false,phase2:false,
+    brokenPromise:false,unblock:'Not blocked',payPlan:'No written payment plan',manual:true,selected:true};
+  grp.rows.push(newRow);
+  var tbody=document.getElementById('tbody-'+gi);
+  var totalRow=document.getElementById('total-row-'+gi);
+  if (!tbody||!totalRow) return;
+  var tr=document.createElement('tr');
+  tr.className='manual-row'; tr.id='row-'+gi+'-'+ri;
+  tr.innerHTML=
+    '<td class="chk-col"><input type="checkbox" class="row-chk" checked data-gi="'+gi+'" data-ri="'+ri+'" onchange="onRowCheck(this)"></td>'+
+    '<td><input class="inp" placeholder="LOB" oninput="updMR('+gi+','+ri+',\'lob\',this.value)"></td>'+
+    '<td><input class="inp" value="'+escHtml(st)+'" readonly style="background:#f5f5f5;width:70px"></td>'+
+    '<td><input class="inp" value="'+escHtml(custNm)+'" readonly style="background:#f5f5f5"></td>'+
+    '<td><input class="inp" placeholder="Doc #" oninput="updMR('+gi+','+ri+',\'docNum\',this.value)"></td>'+
+    '<td><input class="inp inp-num" type="number" placeholder="0.00" oninput="updMRamt('+gi+','+ri+',this.value)"></td>'+
+    '<td><input class="inp" value="'+escHtml(curr)+'" style="width:50px" oninput="updMR('+gi+','+ri+',\'curr\',this.value)"></td>'+
+    '<td><input class="inp inp-num" type="number" placeholder="0" oninput="updMRod('+gi+','+ri+',\'mecOd\',this.value)"></td>'+
+    '<td><input class="inp inp-num" type="number" placeholder="0" oninput="updMRod('+gi+','+ri+',\'qecOd\',this.value)"></td>'+
+    '<td class="num" id="qec-'+gi+'-'+ri+'">0.00</td>'+
+    '<td class="num" id="mec-'+gi+'-'+ri+'">0.00</td>'+
+    '<td><input class="inp" placeholder="Unblock type" style="width:110px" oninput="updMR('+gi+','+ri+',\'unblock\',this.value)"></td>'+
+    '<td><input class="inp" placeholder="Payment plan" oninput="updMR('+gi+','+ri+',\'payPlan\',this.value)"></td>'+
+    '<td><button class="btn-del-row" onclick="removeManualRow('+gi+','+ri+')" title="Delete row">&#128465;</button></td>';
+  tbody.insertBefore(tr, totalRow);
+  recalcKpis(gi);
+}
+function updMR(gi,ri,field,val) {
+  if (lastResults&&lastResults[gi]&&lastResults[gi].rows[ri]) lastResults[gi].rows[ri][field]=val;
+}
+function updMRamt(gi,ri,val) {
+  if (!lastResults||!lastResults[gi]||!lastResults[gi].rows[ri]) return;
+  var r=lastResults[gi].rows[ri];
+  r.arAmt=parseFloat(val)||0;
+  r.mecImpact=r.mecOd>90?exTax(r.arAmt,r.cc,r.lobRaw):0;
+  r.qecImpact=r.qecOd>90?exTax(r.arAmt,r.cc,r.lobRaw):0;
+  if (document.getElementById('mec-'+gi+'-'+ri)) document.getElementById('mec-'+gi+'-'+ri).textContent=fmtNum(r.mecImpact);
+  if (document.getElementById('qec-'+gi+'-'+ri)) document.getElementById('qec-'+gi+'-'+ri).textContent=fmtNum(r.qecImpact);
+  recalcKpis(gi);
+}
+function updMRod(gi,ri,field,val) {
+  if (!lastResults||!lastResults[gi]||!lastResults[gi].rows[ri]) return;
+  var r=lastResults[gi].rows[ri];
+  r[field]=parseInt(val)||0;
+  r.mecImpact=r.mecOd>90?exTax(r.arAmt,r.cc,r.lobRaw):0;
+  r.qecImpact=r.qecOd>90?exTax(r.arAmt,r.cc,r.lobRaw):0;
+  if (document.getElementById('mec-'+gi+'-'+ri)) document.getElementById('mec-'+gi+'-'+ri).textContent=fmtNum(r.mecImpact);
+  if (document.getElementById('qec-'+gi+'-'+ri)) document.getElementById('qec-'+gi+'-'+ri).textContent=fmtNum(r.qecImpact);
+  recalcKpis(gi);
+}
+function removeManualRow(gi,ri) {
+  if (!lastResults||!lastResults[gi]) return;
+  lastResults[gi].rows[ri].selected=false;
+  lastResults[gi].rows[ri]._deleted=true;
+  var tr=document.getElementById('row-'+gi+'-'+ri);
+  if (tr) tr.remove();
+  recalcKpis(gi);
+}
+function getExportRows(grp) {
+  return grp.rows.filter(function(r){return r.selected!==false&&!r._deleted;});
+}
+
 // ── Export as CSV ─────────────────────────────────────────────────────────────
 function exportCSV() {
   if (!lastResults||!lastResults.length) return;
   var lines=[COLS.map(function(c){return '"'+c+'"';}).join(',')];
   lastResults.forEach(function(grp) {
-    var rws=grp.rows; if (!rws.length) return;
+    var rws=getExportRows(grp); if (!rws.length) return;
     rws.forEach(function(r) {
       lines.push([r.lob,r.customer,r.custNm,r.docNum,r.arAmt,r.curr,r.mecOd,r.qecOd,r.qecImpact,r.mecImpact,r.unblock,r.payPlan]
         .map(function(v){return '"'+String(v===null||v===undefined?'':v).replace(/"/g,'""')+'"';}).join(','));
@@ -261,7 +386,7 @@ function copyForOutlook() {
   var tn=td+';text-align:right';
   var html='';
   lastResults.forEach(function(grp) {
-    var rws=grp.rows; if (!rws.length) return;
+    var rws=getExportRows(grp); if (!rws.length) return;
     var tAR=Math.round(rws.reduce(function(s,r){return s+r.arAmt;},0)*100)/100;
     var tMec=Math.round(rws.reduce(function(s,r){return s+r.mecImpact;},0)*100)/100;
     var tQec=Math.round(rws.reduce(function(s,r){return s+r.qecImpact;},0)*100)/100;
@@ -562,11 +687,15 @@ function runLookup() {
       +'<div class="kpi red"><div class="kpi-label">Potential EHF by M-end (OD&gt;90)</div><div class="kpi-val" id="kpi-mec-'+gi+'">'+fmtNum(tMec)+'</div><div class="kpi-sub" id="kpi-mec-sub-'+gi+'">'+curr+' &middot; '+mCnt+' doc(s)</div></div>'
       +'<div class="kpi yellow"><div class="kpi-label">Potential EHF by Q-end (OD&gt;90)</div><div class="kpi-val" id="kpi-qec-'+gi+'">'+fmtNum(tQec)+'</div><div class="kpi-sub" id="kpi-qec-sub-'+gi+'">'+curr+' &middot; '+qCnt+' doc(s)</div></div>'
       +'</div>';
-    html+='<div class="legend"><div class="legend-item"><div class="legend-dot" style="background:#FFD0D0"></div>EHF by M-end</div></div>';
-    html+='<div class="tbl-wrap"><table class="tbl"><thead><tr>';
+    html+='<div class="legend"><div class="legend-item"><div class="legend-dot" style="background:#FFD0D0"></div>EHF by M-end</div>'
+      +'<div class="legend-item" id="sel-count-'+gi+'" style="color:#0070F2;font-weight:600"></div></div>';
+    html+='<div class="tbl-wrap"><table class="tbl" id="tbl-'+gi+'"><thead><tr>';
+    html+='<th class="chk-col"><input type="checkbox" id="chk-all-'+gi+'" checked title="Select all" onchange="onCheckAll('+gi+',this)"></th>';
     COLS.forEach(function(c){html+='<th>'+escHtml(c)+'</th>';});
-    html+='</tr></thead><tbody>';
+    html+='<th style="width:28px"></th>';
+    html+='</tr></thead><tbody id="tbody-'+gi+'">';
     rws.forEach(function(r,ri){
+      r.selected=true;
       var cls=r.dispute?'disputed':(r.phase2?'phase2':(r.mecImpact>0?'ehf-red':(r.qecImpact>0?'ehf-yellow':'')));
       var mecDisp='<span id="mec-'+gi+'-'+ri+'">'+fmtNum(r.mecImpact)+'</span>';
       var qecDisp='<span id="qec-'+gi+'-'+ri+'">'+fmtNum(r.qecImpact)+'</span>';
@@ -585,6 +714,7 @@ function runLookup() {
         +(r.brokenPromise?'<div class="plan-broken-note">&#128683; Not accepted \u2014 broken promise</div>':'')
         +'<input type="date" class="plan-date" data-gi="'+gi+'" data-ri="'+ri+'" value="'+existDate+'" style="display:'+(isApproved?'block':'none')+'" onchange="onPlanDate(this)">';
       html+='<tr class="'+cls+'" id="row-'+gi+'-'+ri+'">'
+        +'<td class="chk-col"><input type="checkbox" class="row-chk" checked data-gi="'+gi+'" data-ri="'+ri+'" onchange="onRowCheck(this)"></td>'
         +'<td>'+escHtml(r.lob)+'</td>'
         +'<td>'+escHtml(r.customer)+'</td>'
         +'<td>'+custNmDisp+'</td>'
@@ -597,17 +727,21 @@ function runLookup() {
         +'<td class="num" id="mec-'+gi+'-'+ri+'">'+fmtNum(r.mecImpact)+'</td>'
         +'<td style="white-space:normal;min-width:120px">'+unblockCell+'</td>'
         +'<td style="white-space:normal;min-width:200px">'+planCell+'</td>'
+        +'<td></td>'
         +'</tr>';
     });
-    html+='<tr class="total-row">'
-      +'<td colspan="4">TOTAL</td>'
-      +'<td class="num">'+fmtNum(tAR)+'</td>'
+    html+='<tr class="total-row" id="total-row-'+gi+'">'
+      +'<td></td>'
+      +'<td colspan="4" id="total-label-'+gi+'">TOTAL ('+rws.length+' selected)</td>'
+      +'<td class="num" id="total-ar-'+gi+'">'+fmtNum(tAR)+'</td>'
       +'<td>'+escHtml(curr)+'</td>'
       +'<td></td><td></td>'
       +'<td class="num" id="total-qec-'+gi+'">'+fmtNum(tQec)+'</td>'
       +'<td class="num" id="total-mec-'+gi+'">'+fmtNum(tMec)+'</td>'
       +'<td colspan="2"></td></tr>';
-    html+='</tbody></table></div></div>';
+    html+='</tbody></table></div>'
+      +'<button class="btn-addrow" onclick="addManualRow('+gi+')">&#43; Add Row</button>'
+      +'</div>';
   });
   document.getElementById('resultsArea').innerHTML=html;
 }
