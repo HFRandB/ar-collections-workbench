@@ -96,6 +96,10 @@ body{font-family:"72","72full",Arial,sans-serif;background:#F5F6F7;color:#1C2B33
           <input type="file" id="fileInput" accept=".xlsx,.xls">
         </label>
         <div class="file-status" id="fileStatus">No file selected</div>
+        <div id="sheetSelectWrap" style="display:none;margin-top:6px">
+          <label style="font-size:12px;font-weight:600;color:#6A6D70;letter-spacing:.3px">Sheet</label>
+          <select id="sheetSelect" style="border:1px solid #D0D0D0;border-radius:8px;padding:8px 12px;font-size:13px;width:100%;margin-top:4px;outline:none" onchange="updateBtn()"></select>
+        </div>
       </div>
       <div class="input-group">
         <label>Unblock Tracking File <span style="font-weight:400;color:#9DA0A4">(optional — Broken Promise detection)</span></label>
@@ -105,7 +109,10 @@ body{font-family:"72","72full",Arial,sans-serif;background:#F5F6F7;color:#1C2B33
         </label>
         <div class="file-status" id="bpFileStatus">Not loaded &mdash; broken promise check disabled</div>
       </div>
-      <button class="btn" id="lookupBtn" onclick="runLookup()" disabled>Generate Tables</button>
+      <div style="display:flex;flex-direction:column;gap:6px;align-self:flex-end">
+        <button class="btn" id="lookupBtn" onclick="runLookup()" disabled>Generate Tables</button>
+        <button class="btn btn-outline" id="inspectBtn" onclick="inspectSheet()" disabled style="font-size:12px;padding:7px 16px">&#128269; Inspect Sheet</button>
+      </div>
     </div>
     <div id="errorMsg"></div>
     <div class="info-box" style="margin-top:14px">
@@ -313,8 +320,19 @@ document.getElementById('fileInput').addEventListener('change', function(e) {
   reader.onload=function(ev) {
     try {
       workbook=XLSX.read(new Uint8Array(ev.target.result),{type:'array',cellDates:true});
-      document.getElementById('fileStatus').textContent='&#10003; '+file.name;
+      document.getElementById('fileStatus').textContent='\u2713 '+file.name;
       document.getElementById('fileStatus').style.color='#188918';
+      // Populate sheet selector
+      var sel=document.getElementById('sheetSelect');
+      sel.innerHTML='';
+      var prefNames=['Master Report','By Document','By Document#','Master Report_Combine','GC AR'];
+      var preferred=null;
+      workbook.SheetNames.forEach(function(sn){
+        var opt=document.createElement('option'); opt.value=sn; opt.textContent=sn; sel.appendChild(opt);
+        if (!preferred && prefNames.indexOf(sn)!==-1) preferred=sn;
+      });
+      if (preferred) sel.value=preferred;
+      document.getElementById('sheetSelectWrap').style.display='block';
       updateBtn();
     } catch(ex) { showError('Cannot parse file: '+ex.message); }
   };
@@ -322,7 +340,30 @@ document.getElementById('fileInput').addEventListener('change', function(e) {
 });
 document.getElementById('soldToInput').addEventListener('input',updateBtn);
 function updateBtn() {
-  document.getElementById('lookupBtn').disabled=!(workbook&&document.getElementById('soldToInput').value.trim());
+  var ok=!!(workbook&&document.getElementById('soldToInput').value.trim());
+  document.getElementById('lookupBtn').disabled=!ok;
+  document.getElementById('inspectBtn').disabled=!workbook;
+}
+function inspectSheet() {
+  if (!workbook) return;
+  var sn=document.getElementById('sheetSelect').value||workbook.SheetNames[0];
+  var ws=workbook.Sheets[sn];
+  var rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:'',raw:false});
+  var out='<div style="background:#EFF6FF;border:1px solid #90C0FF;border-radius:8px;padding:14px 18px;font-size:11px;font-family:monospace;overflow-x:auto">';
+  out+='<b>Sheet: "'+escHtml(sn)+'" &nbsp;|&nbsp; Total rows: '+rows.length+'</b><br><br>';
+  out+='<b>All sheets in file:</b> '+escHtml(workbook.SheetNames.join(' | '))+'<br><br>';
+  // Show first 10 non-empty rows with their cell values
+  var shown=0;
+  for (var ri=0;ri<Math.min(rows.length,30)&&shown<10;ri++) {
+    var r=rows[ri]; var filled=r.filter(function(v){return String(v).trim()!=='';});
+    if (!filled.length) continue;
+    out+='<b>Row '+(ri+1)+':</b> '+r.slice(0,30).map(function(v,i){
+      var s=String(v).trim(); return s?i+':<b>'+escHtml(s.substring(0,30))+'</b>':'';
+    }).filter(Boolean).join(' | ')+'<br>';
+    shown++;
+  }
+  out+='</div>';
+  document.getElementById('resultsArea').innerHTML=out;
 }
 function showError(msg) { document.getElementById('errorMsg').innerHTML='<div class="error-msg">'+escHtml(msg)+'</div>'; }
 function clearError() { document.getElementById('errorMsg').innerHTML=''; }
@@ -336,39 +377,23 @@ function runLookup() {
   var soldToSet={};
   rawInput.split(',').forEach(function(s){ var v=s.trim(); if(v) soldToSet[v]=true; });
 
-  var pref=['By Document','By Document#','Master Report_Combine','GC AR','Master Report'];
-  var sheetName=null;
-  for (var pi=0;pi<pref.length;pi++) { if (workbook.SheetNames.indexOf(pref[pi])!==-1){sheetName=pref[pi];break;} }
-  if (!sheetName) sheetName=workbook.SheetNames[0];
-
+  // Use sheet chosen by user in the dropdown (auto-selected to Master Report if present)
+  var sheetName=document.getElementById('sheetSelect').value || workbook.SheetNames[0];
   var ws=workbook.Sheets[sheetName];
   var rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true});
 
-  // Header anchor keywords — any of these in a row means it's the header row
+  // Find header row (scan up to 150 rows — any row containing a sold-to-like column)
   function isHeaderRow(hrow) {
     var r=hrow.map(function(h){return String(h||'').toLowerCase().trim();});
-    return r.indexOf('sold-to number')!==-1||r.indexOf('company code')!==-1||
-           r.indexOf('sold-to')!==-1||r.indexOf('sold to')!==-1||
-           r.indexOf('cocd')!==-1||r.indexOf('co.')!==-1||
-           r.indexOf('soldtonumber')!==-1||r.indexOf('sold-to party')!==-1||
-           r.indexOf('kunnr')!==-1;
+    return r.some(function(v){
+      return v==='sold-to number'||v==='sold-to'||v==='sold to'||v==='company code'||
+             v==='cocd'||v==='kunnr'||v==='sold-to party';
+    });
   }
   var headerIdx=-1, headers=[];
-  for (var ri=0;ri<Math.min(rows.length,30);ri++) {
+  for (var ri=0;ri<Math.min(rows.length,150);ri++) {
     var hrow=rows[ri].map(function(h){return String(h||'').trim();});
     if (isHeaderRow(hrow)) { headerIdx=ri; headers=hrow; break; }
-  }
-  // If still not found, scan all remaining sheets automatically
-  if (headerIdx===-1) {
-    for (var si=0;si<workbook.SheetNames.length&&headerIdx===-1;si++) {
-      var sn=workbook.SheetNames[si]; if (sn===sheetName) continue;
-      var ws2=workbook.Sheets[sn];
-      var rows2=XLSX.utils.sheet_to_json(ws2,{header:1,defval:null,raw:true});
-      for (var ri2=0;ri2<Math.min(rows2.length,30);ri2++) {
-        var hrow2=rows2[ri2].map(function(h){return String(h||'').trim();});
-        if (isHeaderRow(hrow2)) { headerIdx=ri2; headers=hrow2; sheetName=sn; ws=ws2; rows=rows2; break; }
-      }
-    }
   }
   if (headerIdx===-1) {
     // Diagnostic: show first row of each sheet to help debug
@@ -386,7 +411,7 @@ function runLookup() {
   var iBTN=findCol(headers,['Bill-to Number','Bill-to','Bill-To Party','BillTo']);
   var iDOC=findCol(headers,['Document Number','Doc. No.','Document No','DocNo','FI Doc No']);
   var iLOB=findCol(headers,['Line of Business','LOB','Line Of Business']);
-  var iAMT=findCol(headers,['Document Amount','Local Currency Amt','LC Amt','Amount in LC','LC Amount','Amount']);
+  var iAMT=findCol(headers,['Document Amount','Local Currency Amt','LC Amt','Amount in LC','LC Amount','Amount in local','Local Curr.Amt','Loc.Cur.Amt','Amount','Total']);
   var iCURR=findCol(headers,['Doc currency','Doc Currency','Local Currency','Curr.','Currency']);
   var iTXT=findCol(headers,['Text']), iNDD=findCol(headers,['Net Due Date']);
   var iPERMA=findCol(headers,['PermaBlock']), iPBLK=findCol(headers,['Payment Block']);
@@ -395,6 +420,24 @@ function runLookup() {
   var iP2P=findCol(headers,['Promise-to-Pay ID','PromiseToPayID']);
   var iP2PDT=findCol(headers,['P2P Date Promised','Promise2Pay Date']);
   var iDISP=findCol(headers,['Dispute Exists','Disputes Exists','Dispute Case']);
+
+  // ── Diagnostic: log column map + first data values to console ─────────────
+  console.log('[EHF] Sheet used:', sheetName, '| Header row:', headerIdx);
+  console.log('[EHF] Columns detected → iCC:'+iCC+' iSTN:'+iSTN+' iSTNM:'+iSTNM+' iBTN:'+iBTN+' iDOC:'+iDOC+' iLOB:'+iLOB+' iAMT:'+iAMT+' iCURR:'+iCURR+' iNDD:'+iNDD);
+  console.log('[EHF] Headers (first 15):', headers.slice(0,15));
+  var firstDataRow=rows[headerIdx+1]||[];
+  console.log('[EHF] First data row (key cols) → soldto:', firstDataRow[iSTN], '| amt:', firstDataRow[iAMT], '| cc:', firstDataRow[iCC]);
+  // Show inline diagnostic banner
+  var diagHtml='<div style="background:#FFF8E6;border:1px solid #E0C040;border-radius:8px;padding:10px 14px;font-size:11px;color:#5A4000;margin-bottom:10px;font-family:monospace">'
+    +'<b>Diagnostic:</b> sheet=<b>'+escHtml(sheetName)+'</b>, headerRow=<b>'+headerIdx+'</b> | '
+    +'iSTN=<b>'+iSTN+'</b> ('+escHtml(headers[iSTN]||'NOT FOUND')+')'
+    +', iAMT=<b>'+iAMT+'</b> ('+escHtml(headers[iAMT]||'NOT FOUND')+')'
+    +', iCC=<b>'+iCC+'</b> ('+escHtml(headers[iCC]||'NOT FOUND')+')'
+    +', iNDD=<b>'+iNDD+'</b> ('+escHtml(headers[iNDD]||'NOT FOUND')+')'
+    +'<br>First row sold-to: <b>'+escHtml(String(firstDataRow[iSTN]||'—'))+'</b>'
+    +', amt: <b>'+escHtml(String(firstDataRow[iAMT]||'—'))+'</b>'
+    +'</div>';
+  document.getElementById('resultsArea').innerHTML=diagHtml;
 
   function gv(row,idx){ if(idx===-1||!row||idx>=row.length) return ''; var v=row[idx]; return (v===null||v===undefined)?'':v; }
 
@@ -467,7 +510,23 @@ function runLookup() {
 
   lastResults=keys.map(function(st){return {st:st,rows:groups[st]};});
 
-  var html='<div class="checklist-box">'
+  // ── Show ALL column headers + sheet list + row samples ───────────────────
+  var allHdrs=headers.map(function(h,i){
+    var hh=String(h||'').trim(); if(!hh) return ''; return i+':<b>'+escHtml(hh)+'</b>';
+  }).filter(Boolean).join(' | ');
+  var rowDebug='';
+  for (var dbIdx=headerIdx+1; dbIdx<Math.min(headerIdx+4,rows.length); dbIdx++) {
+    var dbRow=rows[dbIdx]; if(!dbRow) continue;
+    var stVal=dbRow[iSTN]; var amtVal=dbRow[iAMT];
+    rowDebug+='Row '+dbIdx+': soldto=<b>['+escHtml(stVal===null||stVal===undefined?'NULL':String(stVal))+']</b> '
+      +'amt=<b>['+escHtml(amtVal===null||amtVal===undefined?'NULL':String(amtVal))+']</b><br>';
+  }
+  diagHtml+='<div style="background:#F0FFF0;border:1px solid #80C080;border-radius:8px;padding:8px 14px;font-size:11px;font-family:monospace;color:#004000;margin-bottom:10px;overflow-x:auto">'
+    +'<b>All sheets:</b> '+escHtml(workbook.SheetNames.join(' | '))+'<br><br>'
+    +'<b>All header cols (index:name):</b><br>'+allHdrs+'<br><br>'
+    +'<b>First data rows:</b><br>'+rowDebug+'</div>';
+
+  var html=diagHtml+'<div class="checklist-box">'
     +'<b>&#9989; Pre-share Checklist — confirm before sending to stakeholders:</b>'
     +'<label><input type="checkbox"> I have verified <b>dispute status</b> in FPL9 / ISP for all 🔵 flagged items</label>'
     +'<label><input type="checkbox"> I have double-checked OD amounts via <b>A/R report in ISP</b></label>'
